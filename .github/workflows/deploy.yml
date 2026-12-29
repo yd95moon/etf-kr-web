@@ -67,6 +67,8 @@ jobs:
         if: failure()
         uses: ./.github/actions/notify
         with:
+          discord_url: ${{ secrets.ETF_DISCORD_WEBHOOK_URL }}
+          discord_thread: ${{ secrets.ETF_DISCORD_THREAD_ID }}
           token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
           text: |

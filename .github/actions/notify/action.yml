@@ -1,13 +1,28 @@
-name: 'Telegram notify'
-description: '텔레그램으로 알림을 보낸다. 시크릿이 없으면 조용히 건너뛰고, 전송 실패해도 파이프라인을 세우지 않는다.'
+name: 'Notify'
+description: '디스코드 ETF 방 알림 스레드로 보낸다. 디코 설정이 없거나 확실히 실패하면 텔레그램으로 대신 보낸다. 어떤 경우에도 파이프라인을 세우지 않는다.'
+
+# 2026-12-29 오너 요청: 사용 환경이 텔레그램 → 디스코드로 바뀌어, 알림을
+# 디스코드 ETF 방 아래 「🔔 ETF 알림」 스레드로 옮긴다.
+#   ETF_DISCORD_WEBHOOK_URL  ETF 방 웹훅 주소(비밀값)
+#   ETF_DISCORD_THREAD_ID    그 방 아래 알림 스레드 번호
+# 둘 다 있으면 디코로, 디코가 4xx/연결실패로 확실히 거부했을 때만 텔레그램으로 대신 보낸다.
+# 5xx·시간초과처럼 올라갔는지 모를 땐 중복을 막으려고 대신 보내지 않는다.
 
 inputs:
+  discord_url:
+    description: 'secrets.ETF_DISCORD_WEBHOOK_URL'
+    required: false
+    default: ''
+  discord_thread:
+    description: 'secrets.ETF_DISCORD_THREAD_ID'
+    required: false
+    default: ''
   token:
-    description: 'Telegram bot token (secrets.TELEGRAM_BOT_TOKEN)'
+    description: 'Telegram bot token (secrets.TELEGRAM_BOT_TOKEN) — 예비 경로'
     required: false
     default: ''
   chat_id:
-    description: 'Telegram chat id (secrets.TELEGRAM_CHAT_ID)'
+    description: 'Telegram chat id (secrets.TELEGRAM_CHAT_ID) — 예비 경로'
     required: false
     default: ''
   text:
@@ -19,21 +34,36 @@ runs:
   steps:
     - shell: bash
       env:
+        DC_URL: ${{ inputs.discord_url }}
+        DC_THREAD: ${{ inputs.discord_thread }}
         TG_TOKEN: ${{ inputs.token }}
         TG_CHAT: ${{ inputs.chat_id }}
         TG_TEXT: ${{ inputs.text }}
       run: |
-        # 알림은 부가 기능이다. 어떤 이유로 실패해도 exit 0 — 배포 파이프라인을
-        # 알림 때문에 세우지 않는다.
-        if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
-          echo "::warning::TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 시크릿 없음 — 알림 생략"
-          exit 0
-        fi
+        # 알림은 부가 기능이다. 어떤 이유로 실패해도 exit 0.
         if [ -z "$TG_TEXT" ]; then
           echo "보낼 메시지 없음 — 생략"
           exit 0
         fi
-        # 토큰이 URL에 들어가므로 응답 본문·요청 URL을 로그에 남기지 않는다.
+        fallback=1
+        if [ -n "$DC_URL" ] && [ -n "$DC_THREAD" ]; then
+          # 웹훅 주소가 비밀값이므로 요청 URL·응답 본문을 로그에 남기지 않는다.
+          body=$(python3 -c 'import json,os;print(json.dumps({"content":os.environ["TG_TEXT"][:1900],"allowed_mentions":{"parse":[]},"flags":4}))')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 -X POST \
+            -H 'Content-Type: application/json' \
+            "${DC_URL}?thread_id=${DC_THREAD}&wait=true" --data "$body") || code="000"
+          case "$code" in
+            2??) echo "discord OK"; exit 0 ;;
+            000|4??) echo "::warning::디스코드 전송 거부 (http ${code}) — 텔레그램으로 대신 보냄" ;;
+            *) echo "::warning::디스코드 전송 결과 불명 (http ${code}) — 중복 방지로 대신 보내지 않음"; exit 0 ;;
+          esac
+        else
+          echo "디스코드 설정 없음 — 텔레그램으로 보냄"
+        fi
+        if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
+          echo "::warning::텔레그램 시크릿도 없음 — 알림 생략"
+          exit 0
+        fi
         code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 -X POST \
           "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
           --data-urlencode "chat_id=${TG_CHAT}" \
